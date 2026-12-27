@@ -47,10 +47,35 @@ async function scrapePdf(file: Blob) {
 
 export type Extraction = { excerpt: string; imageDataUrl: string | null };
 
+/** Downscale images for fast, small AI payloads (stays well under Vercel's 4.5 MB limit). */
+export async function imageToAiDataUrl(file: Blob, maxSide = 1024): Promise<string> {
+  if (typeof document !== "undefined" && typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+      const width = Math.max(1, Math.round(bitmap.width * scale));
+      const height = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(bitmap, 0, 0, width, height);
+        bitmap.close();
+        return canvas.toDataURL("image/jpeg", 0.8);
+      }
+      bitmap.close();
+    } catch {
+      // Fall back to raw data URL for unsupported formats
+    }
+  }
+  return readAsDataUrl(file);
+}
+
 export async function extractContent(file: File): Promise<Extraction> {
   try {
-    if (isImage(file) && file.size < 6_000_000) {
-      return { excerpt: "", imageDataUrl: await readAsDataUrl(file) };
+    if (isImage(file) && file.size < 15_000_000) {
+      return { excerpt: "", imageDataUrl: await imageToAiDataUrl(file) };
     }
     if (isTextual(file)) {
       const text = await file.slice(0, 200_000).text();

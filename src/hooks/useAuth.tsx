@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { authClient, hasNeonAuthUrl } from "@/lib/auth-client";
-import { setAccessTokenGetter } from "@/lib/api";
+import { prewarmBackend, setAccessTokenGetter } from "@/lib/api";
 
 export type AuthUser = {
   id: string;
@@ -82,6 +82,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setAccessTokenGetter(fetchAccessToken);
+    prewarmBackend();
   }, []);
 
   useEffect(() => {

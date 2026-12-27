@@ -1,5 +1,7 @@
+// Empty string = same-origin `/api/*` (Vercel Fluid Compute Functions in sin1).
+// Set VITE_API_URL only when pointing at an external backend host.
 const RAW_API_URL = (import.meta.env["VITE_API_URL"] as string | undefined) ?? "";
-export const API_URL = RAW_API_URL.replace(/\/+$/, "");
+export const API_URL = RAW_API_URL.trim().replace(/\/+$/, "");
 
 export class ApiError extends Error {
   status: number;
@@ -21,6 +23,15 @@ export function setAccessTokenGetter(fn: TokenGetter) {
   tokenGetter = fn;
 }
 
+let prewarmed = false;
+
+/** Fire-and-forget ping so Vercel Function + Neon Postgres wake while the user signs in. */
+export function prewarmBackend() {
+  if (prewarmed || typeof window === "undefined") return;
+  prewarmed = true;
+  void fetch(`${API_URL}/api/health?wake=1`, { keepalive: true }).catch(() => {});
+}
+
 export async function apiRequest<T>(
   path: string,
   options: {
@@ -29,14 +40,6 @@ export async function apiRequest<T>(
     auth?: boolean;
   } = {},
 ): Promise<T> {
-  if (!API_URL) {
-    throw new ApiError(
-      "Missing VITE_API_URL environment variable. Point it at your Render backend URL.",
-      500,
-      "MISSING_API_URL",
-    );
-  }
-
   const headers = new Headers();
   if (options.body !== undefined) {
     headers.set("Content-Type", "application/json");

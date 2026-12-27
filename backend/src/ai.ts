@@ -20,7 +20,7 @@ export const ClassifyInputSchema = z.object({
   mimeType: z.string().max(150).default("application/octet-stream"),
   size: z.number().nonnegative().default(0),
   excerpt: z.string().max(20_000).default(""),
-  imageDataUrl: z.string().max(10_000_000).nullable().optional(),
+  imageDataUrl: z.string().max(3_500_000).nullable().optional(),
   folders: z.array(FolderHintSchema).max(200).default([]),
 });
 
@@ -28,7 +28,7 @@ export const SummarizeInputSchema = z.object({
   fileName: z.string().min(1).max(300),
   mimeType: z.string().max(150).default("application/octet-stream"),
   excerpt: z.string().max(20_000).default(""),
-  imageDataUrl: z.string().max(10_000_000).nullable().optional(),
+  imageDataUrl: z.string().max(3_500_000).nullable().optional(),
 });
 
 const SortDecisionSchema = z.object({

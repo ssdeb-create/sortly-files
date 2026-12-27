@@ -15,7 +15,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { formatBytes } from "@/lib/extract";
+import { formatBytes, imageToAiDataUrl } from "@/lib/extract";
 import { fileUrl, moveFile, setSummary, type FileRow, type FolderRow } from "@/lib/vault";
 import { summarizeFile, type FileSummary } from "@/lib/summarize.functions";
 import { DocumentTools } from "@/components/vault/DocumentTools";
@@ -74,15 +74,6 @@ async function loadContent(file: FileRow): Promise<Cached> {
 }
 
 
-async function toDataUrl(blob: Blob) {
-  return await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(blob);
-  });
-}
-
 /** Light PDF text scrape from bytes we already have in memory. */
 function scrapePdf(bytes: Uint8Array) {
   let raw = "";
@@ -137,8 +128,8 @@ export function FilePreview({
           excerpt = scrapePdf(new Uint8Array(await cached.blob.slice(0, 400_000).arrayBuffer()));
         }
         let imageDataUrl: string | null = null;
-        if (previewKind(row) === "image" && cached.blob.size < 6_000_000) {
-          cached.dataUrl ??= await toDataUrl(cached.blob);
+        if (previewKind(row) === "image" && cached.blob.size < 15_000_000) {
+          cached.dataUrl ??= await imageToAiDataUrl(cached.blob);
           imageDataUrl = cached.dataUrl;
         }
         const result = await summarizeFile({
