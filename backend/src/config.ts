@@ -4,13 +4,17 @@ function optionalEnv(name: string): string | undefined {
 }
 
 function parseOrigins(raw: string | undefined): string[] {
-  const defaults = ["http://localhost:5173", "http://localhost:4173"];
+  const defaults = [
+    "https://sortly-files.vercel.app",
+    "http://localhost:5173",
+    "http://localhost:4173",
+  ];
   if (!raw) return defaults;
   const parsed = raw
     .split(",")
     .map((o) => o.trim().replace(/\/+$/, ""))
     .filter(Boolean);
-  return parsed.length > 0 ? parsed : defaults;
+  return parsed.length > 0 ? [...new Set([...parsed, "https://sortly-files.vercel.app"])] : defaults;
 }
 
 const neonAuthBaseUrl = optionalEnv("NEON_AUTH_BASE_URL")?.replace(/\/+$/, "");
