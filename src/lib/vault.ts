@@ -1,5 +1,5 @@
-import { supabase } from "@/integrations/supabase/client";
-import { classifyFile } from "./sort.functions";
+import { ApiError, apiRequest } from "./api";
+import { classifyFile, type SortDecision } from "./sort.functions";
 import { extractContent } from "./extract";
 
 export type FolderRow = {
@@ -64,117 +64,95 @@ export type SortEventRow = {
 };
 
 export async function listFolders() {
-  const { data, error } = await supabase
-    .from("folders")
-    .select("*")
-    .order("name", { ascending: true });
-  if (error) throw error;
-  return (data ?? []) as FolderRow[];
+  const res = await apiRequest<{ data: FolderRow[] }>("/api/folders");
+  return res.data ?? [];
 }
 
 export async function listFiles() {
-  const { data, error } = await supabase
-    .from("files")
-    .select("*")
-    .order("created_at", { ascending: false });
-  if (error) throw error;
-  return (data ?? []) as FileRow[];
+  const res = await apiRequest<{ data: FileRow[] }>("/api/files");
+  return res.data ?? [];
 }
 
 export async function listActivity() {
-  const { data, error } = await supabase
-    .from("sort_events")
-    .select("*")
-    .order("created_at", { ascending: false })
-    .limit(60);
-  if (error) throw error;
-  return (data ?? []) as SortEventRow[];
+  const res = await apiRequest<{ data: SortEventRow[] }>("/api/activity");
+  return res.data ?? [];
 }
 
 const PALETTE = ["amber", "cyan", "violet", "rose", "emerald", "sky", "orange"];
 
 export async function createFolder(
-  userId: string,
+  _userId: string,
   name: string,
   description = "",
   byAi = false,
 ) {
   const clean = name.trim() || "Unsorted";
-  const { data, error } = await supabase
-    .from("folders")
-    .insert({
-      user_id: userId,
+  const res = await apiRequest<{ data: FolderRow }>("/api/folders", {
+    method: "POST",
+    body: {
       name: clean,
       description,
       created_by_ai: byAi,
-      color: PALETTE[Math.floor(Math.random() * PALETTE.length)]!,
-    })
-    .select()
-    .single();
-  if (error) {
-    // Another upload just created the same folder — reuse it instead of failing.
-    const { data: existing } = await supabase
-      .from("folders")
-      .select("*")
-      .ilike("name", clean)
-      .limit(1)
-      .maybeSingle();
-    if (existing) return existing as FolderRow;
-    throw error;
-  }
-  return data as FolderRow;
+      color: PALETTE[Math.floor(Math.random() * PALETTE.length)] ?? "amber",
+    },
+  });
+  return res.data;
 }
 
 export async function renameFolder(id: string, name: string) {
-  const { error } = await supabase.from("folders").update({ name }).eq("id", id);
-  if (error) throw error;
+  await apiRequest(`/api/folders/${id}`, {
+    method: "PATCH",
+    body: { name },
+  });
 }
 
 export async function deleteFolder(id: string) {
-  const { error } = await supabase.from("folders").delete().eq("id", id);
-  if (error) throw error;
+  await apiRequest(`/api/folders/${id}`, { method: "DELETE" });
 }
 
 export async function renameFile(id: string, name: string) {
-  const { error } = await supabase.from("files").update({ name }).eq("id", id);
-  if (error) throw error;
+  await apiRequest(`/api/files/${id}`, {
+    method: "PATCH",
+    body: { name },
+  });
 }
 
 export async function moveFile(id: string, folderId: string | null) {
-  const { error } = await supabase.from("files").update({ folder_id: folderId }).eq("id", id);
-  if (error) throw error;
+  await apiRequest(`/api/files/${id}`, {
+    method: "PATCH",
+    body: { folder_id: folderId },
+  });
 }
 
 export async function setStarred(id: string, starred: boolean) {
-  const { error } = await supabase.from("files").update({ starred }).eq("id", id);
-  if (error) throw error;
+  await apiRequest(`/api/files/${id}`, {
+    method: "PATCH",
+    body: { starred },
+  });
 }
 
 export async function setTrashed(id: string, trashed: boolean) {
-  const { error } = await supabase
-    .from("files")
-    .update({ trashed, trashed_at: trashed ? new Date().toISOString() : null })
-    .eq("id", id);
-  if (error) throw error;
+  await apiRequest(`/api/files/${id}`, {
+    method: "PATCH",
+    body: { trashed, trashed_at: trashed ? new Date().toISOString() : null },
+  });
 }
 
 export async function deleteFileForever(file: FileRow) {
-  await supabase.storage.from("vault").remove([file.storage_path]);
-  const { error } = await supabase.from("files").delete().eq("id", file.id);
-  if (error) throw error;
+  await apiRequest(`/api/files/${file.id}`, { method: "DELETE" });
+  urlCache.delete(file.id);
 }
 
 /** Permanently remove everything sitting in trash. */
 export async function emptyTrash(rows: FileRow[]) {
   const trashed = rows.filter((f) => f.trashed);
   if (!trashed.length) return 0;
-  await supabase.storage.from("vault").remove(trashed.map((f) => f.storage_path));
-  const { error } = await supabase
-    .from("files")
-    .delete()
-    .in("id", trashed.map((f) => f.id));
-  if (error) throw error;
-  return trashed.length;
+  const res = await apiRequest<{ deleted: number }>("/api/files/bulk-delete", {
+    method: "POST",
+    body: { ids: trashed.map((f) => f.id) },
+  });
+  for (const f of trashed) urlCache.delete(f.id);
+  return res.deleted;
 }
 
 /** Delete trashed files older than the retention window (runs on load). */
@@ -184,34 +162,72 @@ export async function purgeExpiredTrash(rows: FileRow[]) {
     (f) => f.trashed && new Date(f.trashed_at ?? f.updated_at).getTime() < cutoff,
   );
   if (!expired.length) return 0;
-  await supabase.storage.from("vault").remove(expired.map((f) => f.storage_path));
-  await supabase
-    .from("files")
-    .delete()
-    .in("id", expired.map((f) => f.id));
-  return expired.length;
+  const res = await apiRequest<{ deleted: number }>("/api/files/bulk-delete", {
+    method: "POST",
+    body: { ids: expired.map((f) => f.id) },
+  });
+  for (const f of expired) urlCache.delete(f.id);
+  return res.deleted;
 }
 
 const urlCache = new Map<string, { url: string; expiresAt: number }>();
 
 /** Signed URL, cached in memory so re-opening a file never re-signs or re-downloads. */
-export async function fileUrl(path: string) {
-  const hit = urlCache.get(path);
+export async function fileUrl(fileId: string, download = false) {
+  const cacheKey = download ? `${fileId}:dl` : fileId;
+  const hit = urlCache.get(cacheKey);
   if (hit && hit.expiresAt > Date.now() + 30_000) return hit.url;
-  const { data, error } = await supabase.storage.from("vault").createSignedUrl(path, 60 * 10);
-  if (error) throw error;
-  urlCache.set(path, { url: data.signedUrl, expiresAt: Date.now() + 60 * 10 * 1000 });
-  return data.signedUrl;
+  const res = await apiRequest<{ url: string; expiresIn: number }>(
+    `/api/files/${fileId}/url${download ? "?download=1" : ""}`,
+  );
+  urlCache.set(cacheKey, {
+    url: res.url,
+    expiresAt: Date.now() + (res.expiresIn ?? 600) * 1000,
+  });
+  return res.url;
+}
+
+async function downloadFileBlob(fileId: string): Promise<Blob> {
+  const url = await fileUrl(fileId);
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Could not download file (${res.status})`);
+  return res.blob();
+}
+
+async function uploadBlobToVault(file: File): Promise<{ storagePath: string; contentType: string }> {
+  const contentType = file.type || "application/octet-stream";
+  const presigned = await apiRequest<{
+    storagePath: string;
+    uploadUrl: string;
+    contentType: string;
+  }>("/api/files/presign-upload", {
+    method: "POST",
+    body: {
+      fileName: file.name,
+      mimeType: contentType,
+      size: file.size,
+    },
+  });
+
+  const putRes = await fetch(presigned.uploadUrl, {
+    method: "PUT",
+    headers: {
+      "Content-Type": presigned.contentType,
+    },
+    body: file,
+  });
+  if (!putRes.ok) {
+    throw new Error(`Upload to object storage failed (${putRes.status})`);
+  }
+
+  return { storagePath: presigned.storagePath, contentType: presigned.contentType };
 }
 
 export async function setSummary(id: string, summary: string, tags: string[]) {
-  const { error } = await supabase.from("files").update({ summary, tags }).eq("id", id);
-  if (error) throw error;
-}
-
-
-function slug(name: string) {
-  return name.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 80);
+  await apiRequest(`/api/files/${id}`, {
+    method: "PATCH",
+    body: { summary, tags },
+  });
 }
 
 export type IngestResult = {
@@ -234,6 +250,41 @@ export async function ensureFolder(
   return { folder: await createFolder(userId, name, description, true), created: true };
 }
 
+async function classifyOrFallback(input: {
+  fileName: string;
+  mimeType: string;
+  size: number;
+  excerpt: string;
+  imageDataUrl: string | null;
+  folders: FolderRow[];
+}): Promise<SortDecision> {
+  try {
+    return await classifyFile({
+      data: {
+        fileName: input.fileName,
+        mimeType: input.mimeType,
+        size: input.size,
+        excerpt: input.excerpt,
+        imageDataUrl: input.imageDataUrl,
+        folders: input.folders.map((f) => ({ name: f.name, description: f.description })),
+      },
+    });
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "AI_NOT_CONFIGURED") {
+      return {
+        folder: "Unsorted",
+        folderDescription: "Uploaded files waiting for AI sorting",
+        isNewFolder: true,
+        summary: "",
+        tags: [],
+        reason: "AI key not configured yet — add GEMINI_API_KEY in Render to enable auto-sorting.",
+        confidence: 0,
+      };
+    }
+    throw err;
+  }
+}
+
 /** Upload a file, let the AI read its content, and file it into the right folder. */
 export async function ingestFile(
   userId: string,
@@ -244,61 +295,51 @@ export async function ingestFile(
   const contentHash = await hashFile(file);
 
   // Identical content already stored? Park the copy in Duplicates and skip the AI.
-  const { data: twin } = await supabase
-    .from("files")
-    .select("*")
-    .eq("content_hash", contentHash)
-    .eq("trashed", false)
-    .is("duplicate_of", null)
-    .limit(1)
-    .maybeSingle();
+  const dupCheck = await apiRequest<{ data: FileRow | null }>("/api/files/find-duplicate", {
+    method: "POST",
+    body: { content_hash: contentHash },
+  });
+  const twin = dupCheck.data;
 
   if (twin) {
-    const original = twin as FileRow;
     const { folder, created } = await ensureFolder(
       userId,
       folders,
       DUPLICATES_FOLDER,
       "Exact copies of files already in your vault. Safe to delete or restore.",
     );
-    const dupPath = `${userId}/${crypto.randomUUID()}-${slug(file.name)}`;
-    const { error: dupUploadError } = await supabase.storage
-      .from("vault")
-      .upload(dupPath, file, { contentType: file.type || "application/octet-stream" });
-    if (dupUploadError) throw dupUploadError;
-
-    const { data: dupRow, error: dupError } = await supabase
-      .from("files")
-      .insert({
-        user_id: userId,
+    const { storagePath, contentType } = await uploadBlobToVault(file);
+    const insertedRes = await apiRequest<{ data: FileRow }>("/api/files", {
+      method: "POST",
+      body: {
         folder_id: folder.id,
         name: file.name,
-        mime_type: file.type || "application/octet-stream",
+        mime_type: contentType,
         size: file.size,
-        storage_path: dupPath,
-        summary: original.summary,
-        tags: original.tags,
+        storage_path: storagePath,
+        summary: twin.summary,
+        tags: twin.tags,
         source,
         content_hash: contentHash,
-        duplicate_of: original.id,
-      })
-      .select()
-      .single();
-    if (dupError) throw dupError;
-
-    const reason = `Identical to "${original.name}" already in your vault.`;
-    await supabase.from("sort_events").insert({
-      user_id: userId,
-      file_id: dupRow.id,
-      file_name: file.name,
-      folder_id: folder.id,
-      folder_name: folder.name,
-      reason,
-      created_folder: created,
+        duplicate_of: twin.id,
+      },
+    });
+    const dupRow = insertedRes.data;
+    const reason = `Identical to "${twin.name}" already in your vault.`;
+    await apiRequest("/api/activity", {
+      method: "POST",
+      body: {
+        file_id: dupRow.id,
+        file_name: file.name,
+        folder_id: folder.id,
+        folder_name: folder.name,
+        reason,
+        created_folder: created,
+      },
     });
 
     return {
-      file: dupRow as FileRow,
+      file: dupRow,
       folderName: folder.name,
       reason,
       createdFolder: created,
@@ -307,64 +348,54 @@ export async function ingestFile(
   }
 
   const { excerpt, imageDataUrl } = await extractContent(file);
-
-  const decision = await classifyFile({
-    data: {
-      fileName: file.name,
-      mimeType: file.type || "application/octet-stream",
-      size: file.size,
-      excerpt,
-      imageDataUrl,
-      folders: folders.map((f) => ({ name: f.name, description: f.description })),
-    },
+  const decision = await classifyOrFallback({
+    fileName: file.name,
+    mimeType: file.type || "application/octet-stream",
+    size: file.size,
+    excerpt,
+    imageDataUrl,
+    folders,
   });
 
-  let folder = folders.find(
-    (f) => f.name.toLowerCase() === decision.folder.toLowerCase(),
-  );
+  let folder = folders.find((f) => f.name.toLowerCase() === decision.folder.toLowerCase());
   let createdFolder = false;
   if (!folder) {
     folder = await createFolder(userId, decision.folder, decision.folderDescription, true);
     createdFolder = true;
   }
 
-  const path = `${userId}/${crypto.randomUUID()}-${slug(file.name)}`;
-  const { error: uploadError } = await supabase.storage
-    .from("vault")
-    .upload(path, file, { contentType: file.type || "application/octet-stream" });
-  if (uploadError) throw uploadError;
-
-  const { data: inserted, error } = await supabase
-    .from("files")
-    .insert({
-      user_id: userId,
+  const { storagePath, contentType } = await uploadBlobToVault(file);
+  const insertedRes = await apiRequest<{ data: FileRow }>("/api/files", {
+    method: "POST",
+    body: {
       folder_id: folder.id,
       name: file.name,
-      mime_type: file.type || "application/octet-stream",
+      mime_type: contentType,
       size: file.size,
-      storage_path: path,
+      storage_path: storagePath,
       summary: decision.summary,
       tags: decision.tags,
       source,
       content_hash: contentHash,
-    })
-    .select()
-    .single();
-  if (error) throw error;
+    },
+  });
+  const inserted = insertedRes.data;
 
-  await supabase.from("sort_events").insert({
-    user_id: userId,
-    file_id: inserted.id,
-    file_name: file.name,
-    folder_id: folder.id,
-    folder_name: folder.name,
-    reason: decision.reason,
-    confidence: decision.confidence,
-    created_folder: createdFolder,
+  await apiRequest("/api/activity", {
+    method: "POST",
+    body: {
+      file_id: inserted.id,
+      file_name: file.name,
+      folder_id: folder.id,
+      folder_name: folder.name,
+      reason: decision.reason,
+      confidence: decision.confidence,
+      created_folder: createdFolder,
+    },
   });
 
   return {
-    file: inserted as FileRow,
+    file: inserted,
     folderName: folder.name,
     reason: decision.reason,
     createdFolder,
@@ -373,9 +404,8 @@ export async function ingestFile(
 
 /** Re-run the AI on an already stored file (used by "Re-sort"). */
 export async function resortFile(userId: string, row: FileRow, folders: FolderRow[]) {
-  const { data, error } = await supabase.storage.from("vault").download(row.storage_path);
-  if (error) throw error;
-  const asFile = new File([data], row.name, { type: row.mime_type });
+  const blob = await downloadFileBlob(row.id);
+  const asFile = new File([blob], row.name, { type: row.mime_type });
   const { excerpt, imageDataUrl } = await extractContent(asFile);
 
   const decision = await classifyFile({
@@ -396,35 +426,32 @@ export async function resortFile(userId: string, row: FileRow, folders: FolderRo
     createdFolder = true;
   }
 
-  await supabase
-    .from("files")
-    .update({ folder_id: folder.id, summary: decision.summary, tags: decision.tags })
-    .eq("id", row.id);
+  await apiRequest(`/api/files/${row.id}`, {
+    method: "PATCH",
+    body: { folder_id: folder.id, summary: decision.summary, tags: decision.tags },
+  });
 
-  await supabase.from("sort_events").insert({
-    user_id: userId,
-    file_id: row.id,
-    file_name: row.name,
-    folder_id: folder.id,
-    folder_name: folder.name,
-    previous_folder_id: row.folder_id,
-    reason: decision.reason,
-    confidence: decision.confidence,
-    created_folder: createdFolder,
+  await apiRequest("/api/activity", {
+    method: "POST",
+    body: {
+      file_id: row.id,
+      file_name: row.name,
+      folder_id: folder.id,
+      folder_name: folder.name,
+      previous_folder_id: row.folder_id,
+      reason: decision.reason,
+      confidence: decision.confidence,
+      created_folder: createdFolder,
+    },
   });
 
   return { folderName: folder.name, reason: decision.reason };
 }
 
 export async function undoSort(event: SortEventRow) {
-  if (event.file_id) {
-    await supabase
-      .from("files")
-      .update({ folder_id: event.previous_folder_id })
-      .eq("id", event.file_id);
-  }
-  await supabase.from("sort_events").update({ undone: true }).eq("id", event.id);
+  await apiRequest(`/api/activity/${event.id}/undo`, { method: "POST" });
 }
+
 export type DuplicateScanResult = { checked: number; moved: number; folderName: string };
 
 /**
@@ -446,12 +473,13 @@ export async function scanDuplicates(
   let done = 0;
   for (const row of missing) {
     try {
-      const { data } = await supabase.storage.from("vault").download(row.storage_path);
-      if (data) {
-        const hash = await hashFile(data);
-        row.content_hash = hash;
-        await supabase.from("files").update({ content_hash: hash }).eq("id", row.id);
-      }
+      const blob = await downloadFileBlob(row.id);
+      const hash = await hashFile(blob);
+      row.content_hash = hash;
+      await apiRequest(`/api/files/${row.id}`, {
+        method: "PATCH",
+        body: { content_hash: hash },
+      });
     } catch {
       /* unreadable file — skip */
     }
@@ -481,18 +509,20 @@ export async function scanDuplicates(
   );
 
   for (const { row, original } of dupes) {
-    await supabase
-      .from("files")
-      .update({ folder_id: folder.id, duplicate_of: original.id })
-      .eq("id", row.id);
-    await supabase.from("sort_events").insert({
-      user_id: userId,
-      file_id: row.id,
-      file_name: row.name,
-      folder_id: folder.id,
-      folder_name: folder.name,
-      previous_folder_id: row.folder_id,
-      reason: `Identical to "${original.name}".`,
+    await apiRequest(`/api/files/${row.id}`, {
+      method: "PATCH",
+      body: { folder_id: folder.id, duplicate_of: original.id },
+    });
+    await apiRequest("/api/activity", {
+      method: "POST",
+      body: {
+        file_id: row.id,
+        file_name: row.name,
+        folder_id: folder.id,
+        folder_name: folder.name,
+        previous_folder_id: row.folder_id,
+        reason: `Identical to "${original.name}".`,
+      },
     });
   }
 
@@ -502,11 +532,10 @@ export async function scanDuplicates(
 /** Restore a duplicate back to the folder it was copied from. */
 export async function restoreDuplicate(row: FileRow, rows: FileRow[]) {
   const original = rows.find((f) => f.id === row.duplicate_of);
-  const { error } = await supabase
-    .from("files")
-    .update({ folder_id: original?.folder_id ?? null, duplicate_of: null })
-    .eq("id", row.id);
-  if (error) throw error;
+  await apiRequest(`/api/files/${row.id}`, {
+    method: "PATCH",
+    body: { folder_id: original?.folder_id ?? null, duplicate_of: null },
+  });
 }
 
 /** Download the given files and bundle them into a single .zip. */
@@ -515,20 +544,23 @@ export async function downloadAsZip(rows: FileRow[], zipName: string) {
   const entries: { name: string; data: Uint8Array }[] = [];
   const used = new Set<string>();
   for (const row of rows) {
-    const { data, error } = await supabase.storage.from("vault").download(row.storage_path);
-    if (error || !data) continue;
-    let name = row.name;
-    let n = 2;
-    while (used.has(name)) {
-      const dot = row.name.lastIndexOf(".");
-      name =
-        dot > 0
-          ? `${row.name.slice(0, dot)} (${n})${row.name.slice(dot)}`
-          : `${row.name} (${n})`;
-      n++;
+    try {
+      const data = await downloadFileBlob(row.id);
+      let name = row.name;
+      let n = 2;
+      while (used.has(name)) {
+        const dot = row.name.lastIndexOf(".");
+        name =
+          dot > 0
+            ? `${row.name.slice(0, dot)} (${n})${row.name.slice(dot)}`
+            : `${row.name} (${n})`;
+        n++;
+      }
+      used.add(name);
+      entries.push({ name, data: new Uint8Array(await data.arrayBuffer()) });
+    } catch {
+      /* skip unreadable files */
     }
-    used.add(name);
-    entries.push({ name, data: new Uint8Array(await data.arrayBuffer()) });
   }
   if (!entries.length) throw new Error("Nothing to zip");
   const blob = await zipFiles(entries);

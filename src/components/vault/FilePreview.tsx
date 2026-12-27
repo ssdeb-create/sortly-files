@@ -63,7 +63,7 @@ async function loadContent(file: FileRow): Promise<Cached> {
     return entry;
   }
 
-  const signed = await fileUrl(file.storage_path);
+  const signed = await fileUrl(file.id);
   const res = await fetch(signed);
   if (!res.ok) throw new Error("Could not load this file");
   const blob = await res.blob();

@@ -686,7 +686,7 @@ function useFileActions(file: FileRow, folders: FolderRow[], userId: string, onC
   return {
     busy,
     open: async () => {
-      const url = await fileUrl(file.storage_path);
+      const url = await fileUrl(file.id);
       window.open(url, "_blank", "noopener");
     },
     star: async () => {
